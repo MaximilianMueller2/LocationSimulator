@@ -42,3 +42,7 @@ dist/
 .DS_Store
 .idea/
 .vscode/
+
+# Phase 1
+ergebnis-*.md
+venv/

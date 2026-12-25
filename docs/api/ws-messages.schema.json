@@ -1,0 +1,154 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ws-messages.schema.json",
+  "title": "GroupLocation WebSocket-Nachrichten (Server an Client)",
+  "description": "Clients ignorieren unbekannte Typen und Felder.",
+  "oneOf": [
+    { "$ref": "#/$defs/SnapshotMessage" },
+    { "$ref": "#/$defs/LocationUpdatedMessage" },
+    { "$ref": "#/$defs/MemberUpdatedMessage" },
+    { "$ref": "#/$defs/MemberRemovedMessage" },
+    { "$ref": "#/$defs/LeaderChangedMessage" },
+    { "$ref": "#/$defs/JoinRequestChangedMessage" },
+    { "$ref": "#/$defs/ExpectedIpChangedMessage" },
+    { "$ref": "#/$defs/PhoneVpnChangedMessage" }
+  ],
+  "$defs": {
+    "GroupLocation": {
+      "type": "object",
+      "description": "Letzter Gruppenstandort. Vor der ersten Eingabe des Anführers sind die Koordinaten null.",
+      "required": ["revision", "mode", "latitude", "longitude", "updatedAt"],
+      "properties": {
+        "revision": { "type": "integer", "minimum": 0, "description": "Steigt bei jeder Änderung. Ältere Stände verwirft der Client." },
+        "mode": { "type": "string", "enum": ["fixed", "live", "paused"], "description": "paused: Mitglieder halten den letzten Punkt, es kommen keine neuen." },
+        "latitude": { "type": ["number", "null"], "minimum": -90, "maximum": 90 },
+        "longitude": { "type": ["number", "null"], "minimum": -180, "maximum": 180 },
+        "accuracyMeters": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+        "updatedAt": { "type": ["string", "null"], "format": "date-time" }
+      }
+    },
+    "AppStatus": {
+      "type": "object",
+      "description": "Zustand einer App. Enthält nie einen echten Standort.",
+      "required": ["step", "vpnActive", "ipMatches", "gps"],
+      "additionalProperties": false,
+      "properties": {
+        "step": { "type": "string", "enum": ["stopped", "vpn", "ip_check", "group", "location", "active"] },
+        "vpnActive": { "type": "boolean" },
+        "ipMatches": { "type": ["boolean", "null"], "description": "null: noch nicht geprüft." },
+        "gps": { "type": "string", "enum": ["real", "simulated", "simulated_stale", "helper", "unknown"], "description": "helper: iPhone, siehe Helferstatus. Der Anführer meldet immer real." },
+        "appliedRevision": { "type": ["integer", "null"], "minimum": 0 },
+        "errorCode": { "type": ["string", "null"], "maxLength": 60 }
+      }
+    },
+    "HelperStatus": {
+      "type": "object",
+      "required": ["state", "connection"],
+      "additionalProperties": false,
+      "properties": {
+        "state": { "type": "string", "enum": ["waiting_for_device", "waiting_for_vpn", "simulating", "simulating_stale", "reset", "error"] },
+        "connection": { "type": "string", "enum": ["none", "usb", "wifi"] },
+        "appliedRevision": { "type": ["integer", "null"], "minimum": 0 },
+        "errorCode": { "type": ["string", "null"], "maxLength": 60, "examples": ["driver_missing", "developer_mode_off", "not_trusted", "ddi_mount_failed", "ios_too_old"] }
+      }
+    },
+    "Member": {
+      "type": "object",
+      "required": ["memberId", "displayName", "platform", "online", "status"],
+      "properties": {
+        "memberId": { "type": "string", "format": "uuid" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "platform": { "type": "string", "enum": ["android", "ios"] },
+        "online": { "type": "boolean" },
+        "status": { "oneOf": [{ "$ref": "#/$defs/AppStatus" }, { "type": "null" }] },
+        "helper": { "oneOf": [{ "$ref": "#/$defs/HelperStatus" }, { "type": "null" }] }
+      }
+    },
+    "PhoneVpn": {
+      "type": "object",
+      "description": "Für den PC-Helfer. active ist nur wahr, wenn die App VPN und passende IP gemeldet hat UND das Gateway einen Handshake sieht, der höchstens 180 Sekunden alt ist.",
+      "required": ["active"],
+      "properties": {
+        "active": { "type": "boolean" },
+        "isLeader": { "type": "boolean", "description": "true: Helfer setzt zurück und simuliert nicht." }
+      }
+    },
+    "Envelope": {
+      "type": "object",
+      "required": ["type", "sentAt", "data"],
+      "properties": {
+        "type": { "type": "string" },
+        "sentAt": { "type": "string", "format": "date-time" },
+        "data": { "type": "object" }
+      }
+    },
+    "SnapshotMessage": {
+      "description": "Erste Nachricht nach jedem Verbinden. Ein Helfer bekommt phoneVpn, aber keine Mitgliederliste.",
+      "allOf": [{ "$ref": "#/$defs/Envelope" }],
+      "properties": {
+        "type": { "const": "snapshot" },
+        "data": {
+          "required": ["location"],
+          "properties": {
+            "location": { "$ref": "#/$defs/GroupLocation" },
+            "leaderId": { "type": "string", "format": "uuid" },
+            "members": { "type": "array", "maxItems": 10, "items": { "$ref": "#/$defs/Member" } },
+            "expectedPublicIpv4": { "type": ["string", "null"], "format": "ipv4" },
+            "phoneVpn": { "$ref": "#/$defs/PhoneVpn" }
+          }
+        }
+      }
+    },
+    "LocationUpdatedMessage": {
+      "allOf": [{ "$ref": "#/$defs/Envelope" }],
+      "properties": { "type": { "const": "location.updated" }, "data": { "$ref": "#/$defs/GroupLocation" } }
+    },
+    "MemberUpdatedMessage": {
+      "description": "Neues Mitglied oder geänderter Zustand.",
+      "allOf": [{ "$ref": "#/$defs/Envelope" }],
+      "properties": { "type": { "const": "member.updated" }, "data": { "$ref": "#/$defs/Member" } }
+    },
+    "MemberRemovedMessage": {
+      "allOf": [{ "$ref": "#/$defs/Envelope" }],
+      "properties": {
+        "type": { "const": "member.removed" },
+        "data": { "required": ["memberId"], "properties": { "memberId": { "type": "string", "format": "uuid" } } }
+      }
+    },
+    "LeaderChangedMessage": {
+      "description": "Der neue Anführer beendet zuerst seine Simulation. location steht auf paused.",
+      "allOf": [{ "$ref": "#/$defs/Envelope" }],
+      "properties": {
+        "type": { "const": "leader.changed" },
+        "data": {
+          "required": ["leaderId", "location"],
+          "properties": {
+            "leaderId": { "type": "string", "format": "uuid" },
+            "location": { "$ref": "#/$defs/GroupLocation" }
+          }
+        }
+      }
+    },
+    "JoinRequestChangedMessage": {
+      "description": "Nur an den Anführer. Die App lädt danach die Liste neu.",
+      "allOf": [{ "$ref": "#/$defs/Envelope" }],
+      "properties": {
+        "type": { "const": "join_request.changed" },
+        "data": { "required": ["pendingCount"], "properties": { "pendingCount": { "type": "integer", "minimum": 0 } } }
+      }
+    },
+    "ExpectedIpChangedMessage": {
+      "description": "Die öffentliche IP des Heimservers hat gewechselt. Die App wiederholt die IP-Prüfung.",
+      "allOf": [{ "$ref": "#/$defs/Envelope" }],
+      "properties": {
+        "type": { "const": "expected_ip.changed" },
+        "data": { "required": ["expectedPublicIpv4"], "properties": { "expectedPublicIpv4": { "type": ["string", "null"], "format": "ipv4" } } }
+      }
+    },
+    "PhoneVpnChangedMessage": {
+      "description": "Nur an den PC-Helfer.",
+      "allOf": [{ "$ref": "#/$defs/Envelope" }],
+      "properties": { "type": { "const": "phone_vpn.changed" }, "data": { "$ref": "#/$defs/PhoneVpn" } }
+    }
+  }
+}

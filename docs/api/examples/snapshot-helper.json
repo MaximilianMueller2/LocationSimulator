@@ -1,0 +1,8 @@
+{
+  "type": "snapshot",
+  "sentAt": "2027-01-10T18:00:00Z",
+  "data": {
+    "location": { "revision": 0, "mode": "paused", "latitude": null, "longitude": null, "accuracyMeters": null, "updatedAt": null },
+    "phoneVpn": { "active": false, "isLeader": false }
+  }
+}

@@ -1,0 +1,705 @@
+openapi: 3.1.0
+info:
+  title: GroupLocation API
+  version: 0.1.0
+  description: |
+    Vertrag zwischen Server, Apps und PC-Helfer. Entwurf aus Phase 0.
+
+    Grundsätze:
+    - Alle Änderungen laufen über REST. Der WebSocket (`/v1/ws`) schiebt nur Neuigkeiten zum Client.
+    - Access-Tokens sind zufällige Werte, die der Server nachschlägt. Ein Entzug wirkt dadurch sofort.
+    - Fehler haben das Format `application/problem+json` (RFC 9457) mit einem festen `code`.
+    - Kein Endpunkt nimmt den echten Standort eines Mitglieds an.
+servers:
+  - url: https://api.example.com
+tags:
+  - name: Gruppe
+  - name: Beitritt
+  - name: Standort
+  - name: VPN
+  - name: Status
+  - name: PC-Helfer
+  - name: Anmeldung
+  - name: Betrieb
+security:
+  - accessToken: []
+paths:
+  /healthz:
+    get:
+      tags: [Betrieb]
+      operationId: getHealth
+      summary: Healthcheck ohne Details
+      security: []
+      responses:
+        "200": { description: Server und Datenbank sind bereit }
+        "503": { description: Nicht bereit }
+
+  /v1/groups:
+    post:
+      tags: [Gruppe]
+      operationId: createGroup
+      summary: Gruppe anlegen und Anführer werden
+      description: >
+        Braucht einen Einmalcode, den der Betreiber auf dem Server erzeugt. So kann niemand Fremdes
+        auf dem öffentlich erreichbaren Server Gruppen anlegen.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [setupCode, groupName, displayName, device]
+              properties:
+                setupCode: { $ref: "#/components/schemas/OneTimeCode" }
+                groupName: { $ref: "#/components/schemas/Name" }
+                displayName: { $ref: "#/components/schemas/Name" }
+                device: { $ref: "#/components/schemas/NewDevice" }
+      responses:
+        "201":
+          description: Gruppe angelegt
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Enrollment" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /v1/group:
+    get:
+      tags: [Gruppe]
+      operationId: getGroup
+      summary: Eigene Gruppe mit Mitgliedern
+      responses:
+        "200":
+          description: Gruppe
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Group" }
+        "401": { $ref: "#/components/responses/Problem" }
+    delete:
+      tags: [Gruppe]
+      operationId: dissolveGroup
+      summary: Gruppe auflösen (nur Anführer)
+      description: Sperrt alle Konten und VPN-Zugänge der Gruppe.
+      responses:
+        "204": { description: Aufgelöst }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+
+  /v1/group/leave:
+    post:
+      tags: [Gruppe]
+      operationId: leaveGroup
+      summary: Selbst austreten
+      description: >
+        Sperrt Konto und VPN sofort. Der Anführer muss vorher die Rolle übertragen oder die Gruppe
+        auflösen (`leader_must_transfer`).
+      responses:
+        "204": { description: Ausgetreten }
+        "401": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+
+  /v1/group/leader:
+    put:
+      tags: [Gruppe]
+      operationId: transferLeadership
+      summary: Anführerrolle übertragen (nur Anführer)
+      description: >
+        Der Standort-Modus springt dabei auf `paused`. Der neue Anführer beendet erst seine Simulation
+        und wählt dann selbst einen Modus. Sein echtes GPS wird nie automatisch gesendet.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [memberId]
+              properties:
+                memberId: { $ref: "#/components/schemas/Id" }
+      responses:
+        "204": { description: Übertragen }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+
+  /v1/group/members/{memberId}:
+    delete:
+      tags: [Gruppe]
+      operationId: removeMember
+      summary: Mitglied entfernen (nur Anführer)
+      description: >
+        Entzieht Tokens, schließt den WebSocket und entfernt den VPN-Peer. Antwortet erst mit 204, wenn
+        das Gateway die Entfernung bestätigt hat. Sonst 503; das Konto ist dann trotzdem schon
+        gesperrt und der Server wiederholt die Peer-Entfernung.
+      parameters:
+        - $ref: "#/components/parameters/memberId"
+      responses:
+        "204": { description: "Entfernt, VPN-Zugang gesperrt" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "503": { $ref: "#/components/responses/Problem" }
+
+  /v1/group/invites:
+    post:
+      tags: [Beitritt]
+      operationId: createInvite
+      summary: Einmalcode erzeugen (nur Anführer)
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                replacesMemberId:
+                  $ref: "#/components/schemas/Id"
+                  description: >
+                    Für ein neues Handy eines bestehenden Mitglieds. Der alte Zugang wird bei der
+                    Bestätigung gesperrt.
+      responses:
+        "201":
+          description: Code, wird nur dieses eine Mal angezeigt
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Invite" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+
+  /v1/group/invites/{inviteId}:
+    delete:
+      tags: [Beitritt]
+      operationId: revokeInvite
+      summary: Einmalcode zurückziehen (nur Anführer)
+      parameters:
+        - { name: inviteId, in: path, required: true, schema: { $ref: "#/components/schemas/Id" } }
+      responses:
+        "204": { description: Zurückgezogen }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+
+  /v1/join-requests:
+    post:
+      tags: [Beitritt]
+      operationId: createJoinRequest
+      summary: Beitritt mit Einmalcode anfragen
+      description: Verbraucht den Code. Danach muss der Anführer bestätigen.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, displayName, device]
+              properties:
+                code: { $ref: "#/components/schemas/OneTimeCode" }
+                displayName: { $ref: "#/components/schemas/Name" }
+                device: { $ref: "#/components/schemas/NewDevice" }
+      responses:
+        "201":
+          description: Anfrage wartet auf Bestätigung
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [requestId, claimSecret, expiresAt]
+                properties:
+                  requestId: { $ref: "#/components/schemas/Id" }
+                  claimSecret: { $ref: "#/components/schemas/Secret" }
+                  expiresAt: { type: string, format: date-time }
+        "400": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /v1/join-requests/{requestId}/claim:
+    post:
+      tags: [Beitritt]
+      operationId: claimJoinRequest
+      summary: Nach Bestätigung Zugang abholen
+      description: >
+        Die App fragt alle 3 Sekunden nach. 202 heißt: noch nicht entschieden. Bei Erfolg wird der
+        Zugang genau einmal ausgeliefert.
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/requestId"
+      requestBody: { $ref: "#/components/requestBodies/Claim" }
+      responses:
+        "200":
+          description: Bestätigt
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Enrollment" }
+        "202": { description: Wartet noch auf den Anführer }
+        "403": { $ref: "#/components/responses/Problem" }
+        "410": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /v1/group/join-requests:
+    get:
+      tags: [Beitritt]
+      operationId: listJoinRequests
+      summary: Offene Anfragen (nur Anführer)
+      responses:
+        "200":
+          description: Offene Anfragen
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/JoinRequest" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+
+  /v1/group/join-requests/{requestId}/decision:
+    post:
+      tags: [Beitritt]
+      operationId: decideJoinRequest
+      summary: Anfrage bestätigen oder ablehnen (nur Anführer)
+      parameters:
+        - $ref: "#/components/parameters/requestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [approve]
+              properties:
+                approve: { type: boolean }
+      responses:
+        "204": { description: Entschieden }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "404": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+
+  /v1/group/location:
+    get:
+      tags: [Standort]
+      operationId: getLocation
+      summary: Aktueller Gruppenstandort
+      responses:
+        "200":
+          description: Letzter Stand
+          content:
+            application/json:
+              schema: { $ref: "ws-messages.schema.json#/$defs/GroupLocation" }
+        "401": { $ref: "#/components/responses/Problem" }
+    put:
+      tags: [Standort]
+      operationId: setLocation
+      summary: Gruppenstandort setzen (nur Anführer)
+      description: >
+        Überschreibt den letzten Stand, es gibt keinen Verlauf. Der Server prüft bei jedem Aufruf die
+        Rolle in der Datenbank. Im Modus `live` höchstens einmal pro Sekunde.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SetLocation" }
+      responses:
+        "200":
+          description: Übernommen und verteilt
+          content:
+            application/json:
+              schema: { $ref: "ws-messages.schema.json#/$defs/GroupLocation" }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /v1/vpn/config:
+    get:
+      tags: [VPN]
+      operationId: getVpnConfig
+      summary: VPN-Daten des eigenen Geräts (ohne privaten Schlüssel)
+      responses:
+        "200":
+          description: Konfiguration
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VpnConfig" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+
+  /v1/vpn/status:
+    get:
+      tags: [VPN]
+      operationId: getVpnStatus
+      summary: Sicht des Servers auf den eigenen Tunnel und erwartete öffentliche IP
+      description: >
+        Die App ermittelt durch den Tunnel ihre öffentliche IP und vergleicht sie lokal mit
+        `expectedPublicIpv4`. An den Server geht nur das Ergebnis.
+      responses:
+        "200":
+          description: Status
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [requestCameThroughTunnel, expectedPublicIpv4, checkedAt]
+                properties:
+                  requestCameThroughTunnel:
+                    type: boolean
+                    description: Diese Anfrage kam von der Tunnel-IP des Geräts.
+                  lastHandshakeAt: { type: [string, "null"], format: date-time }
+                  expectedPublicIpv4:
+                    type: [string, "null"]
+                    format: ipv4
+                    description: null, wenn der Server sie gerade nicht kennt.
+                  checkedAt: { type: [string, "null"], format: date-time }
+        "401": { $ref: "#/components/responses/Problem" }
+
+  /v1/me/status:
+    put:
+      tags: [Status]
+      operationId: reportStatus
+      summary: Eigenen Zustand melden
+      description: >
+        Bei jeder Zustandsänderung und alle 60 Sekunden im Vordergrund. Enthält absichtlich keinen
+        Standort und keine IP-Adresse.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "ws-messages.schema.json#/$defs/AppStatus" }
+      responses:
+        "204": { description: Übernommen }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+
+  /v1/helper/pairings:
+    post:
+      tags: [PC-Helfer]
+      operationId: createPairing
+      summary: Kopplung am PC starten
+      description: >
+        Der Helfer zeigt `qrPayload` als QR-Code. Er wird mit der App auf dem iPhone gescannt.
+        `claimSecret` bleibt im Helfer. Gültig 10 Minuten.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [helperName, platform]
+              properties:
+                helperName: { $ref: "#/components/schemas/Name" }
+                platform: { type: string, enum: [windows, macos, linux] }
+      responses:
+        "201":
+          description: Kopplung wartet auf den Scan
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [pairingId, claimSecret, qrPayload, expiresAt]
+                properties:
+                  pairingId: { $ref: "#/components/schemas/Id" }
+                  claimSecret: { $ref: "#/components/schemas/Secret" }
+                  qrPayload: { type: string, examples: ["grouplocation://pair?id=...&c=..."] }
+                  expiresAt: { type: string, format: date-time }
+        "400": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /v1/helper/pairings/{pairingId}/confirm:
+    post:
+      tags: [PC-Helfer]
+      operationId: confirmPairing
+      summary: Kopplung in der iPhone-App bestätigen
+      parameters:
+        - $ref: "#/components/parameters/pairingId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { $ref: "#/components/schemas/Secret" }
+      responses:
+        "204": { description: "Bestätigt, ein älterer Helfer dieses Kontos ist abgemeldet" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "410": { $ref: "#/components/responses/Problem" }
+
+  /v1/helper/pairings/{pairingId}/claim:
+    post:
+      tags: [PC-Helfer]
+      operationId: claimPairing
+      summary: Helfer holt nach der Bestätigung seine Tokens ab
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/pairingId"
+      requestBody: { $ref: "#/components/requestBodies/Claim" }
+      responses:
+        "200":
+          description: Gekoppelt
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tokens, memberDisplayName]
+                properties:
+                  tokens: { $ref: "#/components/schemas/Tokens" }
+                  memberDisplayName: { $ref: "#/components/schemas/Name" }
+        "202": { description: Noch nicht gescannt }
+        "403": { $ref: "#/components/responses/Problem" }
+        "410": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /v1/helper/status:
+    put:
+      tags: [PC-Helfer]
+      operationId: reportHelperStatus
+      summary: Zustand des Helfers für sein iPhone melden (nur Helfer-Token)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "ws-messages.schema.json#/$defs/HelperStatus" }
+      responses:
+        "204": { description: Übernommen }
+        "400": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+
+  /v1/me/helper:
+    delete:
+      tags: [PC-Helfer]
+      operationId: unpairHelper
+      summary: Eigenen PC-Helfer abmelden
+      responses:
+        "204": { description: Abgemeldet }
+        "401": { $ref: "#/components/responses/Problem" }
+
+  /v1/auth/refresh:
+    post:
+      tags: [Anmeldung]
+      operationId: refreshTokens
+      summary: Tokens erneuern
+      description: >
+        Jeder Refresh-Token gilt einmal. Wird ein alter erneut benutzt, sperrt der Server die ganze
+        Token-Kette. Ausnahme: 30 Sekunden Toleranz, falls die Antwort unterwegs verloren ging.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              properties:
+                refreshToken: { $ref: "#/components/schemas/Secret" }
+      responses:
+        "200":
+          description: Neue Tokens
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Tokens" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /v1/ws:
+    get:
+      tags: [Status]
+      operationId: openWebSocket
+      summary: WebSocket für Neuigkeiten
+      description: |
+        Anmeldung über den `Authorization`-Header, nie über die URL (URLs landen in Logs).
+        Nachrichten: siehe `ws-messages.schema.json`. Der Server sendet zuerst `snapshot`.
+        Der Client sendet keine Nutzdaten.
+
+        Schließcodes: `4401` Token abgelaufen (erneuern, neu verbinden), `4403` Zugang entzogen
+        (nicht neu verbinden), `1012` Serverneustart.
+        Server-Ping alle 20 Sekunden. Kommt 45 Sekunden nichts an, verbindet der Client neu und
+        zeigt den Standort als veraltet an.
+      responses:
+        "101": { description: Umgeschaltet auf WebSocket }
+        "401": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+components:
+  securitySchemes:
+    accessToken:
+      type: http
+      scheme: bearer
+      description: >
+        Gültig 10 Minuten. App-Tokens und Helfer-Tokens sind getrennt. Helfer-Tokens dürfen nur
+        `GET /v1/group/location`, `PUT /v1/helper/status` und `/v1/ws`.
+  parameters:
+    memberId: { name: memberId, in: path, required: true, schema: { $ref: "#/components/schemas/Id" } }
+    requestId: { name: requestId, in: path, required: true, schema: { $ref: "#/components/schemas/Id" } }
+    pairingId: { name: pairingId, in: path, required: true, schema: { $ref: "#/components/schemas/Id" } }
+  requestBodies:
+    Claim:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [claimSecret]
+            properties:
+              claimSecret: { $ref: "#/components/schemas/Secret" }
+  responses:
+    Problem:
+      description: Fehler
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    RateLimited:
+      description: Zu viele Anfragen
+      headers:
+        Retry-After: { schema: { type: integer, minimum: 1 } }
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+  schemas:
+    Id: { type: string, format: uuid }
+    Name: { type: string, minLength: 1, maxLength: 40 }
+    Secret: { type: string, minLength: 32, maxLength: 256 }
+    OneTimeCode:
+      type: string
+      pattern: "^[0-9A-HJKMNP-TV-Z]{5}-[0-9A-HJKMNP-TV-Z]{5}$"
+      description: 10 Zeichen (50 Bit Zufall) ohne verwechselbare Buchstaben.
+      examples: ["7KQ2M-X9D4T"]
+    NewDevice:
+      type: object
+      required: [platform, model, osVersion, appVersion, wireguardPublicKey]
+      properties:
+        platform: { type: string, enum: [android, ios] }
+        model: { type: string, maxLength: 60 }
+        osVersion: { type: string, maxLength: 20 }
+        appVersion: { type: string, maxLength: 20 }
+        wireguardPublicKey: { $ref: "#/components/schemas/WireguardPublicKey" }
+    WireguardPublicKey:
+      type: string
+      pattern: "^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$"
+      description: Der private Schlüssel entsteht auf dem Gerät und wird nie übertragen.
+    Tokens:
+      type: object
+      required: [accessToken, accessTokenExpiresAt, refreshToken, refreshTokenExpiresAt]
+      properties:
+        accessToken: { $ref: "#/components/schemas/Secret" }
+        accessTokenExpiresAt: { type: string, format: date-time }
+        refreshToken: { $ref: "#/components/schemas/Secret" }
+        refreshTokenExpiresAt: { type: string, format: date-time }
+    Enrollment:
+      type: object
+      required: [memberId, tokens, group, vpn]
+      properties:
+        memberId: { $ref: "#/components/schemas/Id" }
+        tokens: { $ref: "#/components/schemas/Tokens" }
+        group: { $ref: "#/components/schemas/Group" }
+        vpn: { $ref: "#/components/schemas/VpnConfig" }
+    Invite:
+      type: object
+      required: [inviteId, code, qrPayload, expiresAt]
+      properties:
+        inviteId: { $ref: "#/components/schemas/Id" }
+        code: { $ref: "#/components/schemas/OneTimeCode" }
+        qrPayload:
+          type: string
+          description: Enthält Server-Adresse und Code.
+          examples: ["grouplocation://join?server=api.example.com&code=7KQ2M-X9D4T"]
+        expiresAt: { type: string, format: date-time, description: 24 Stunden nach Erstellung }
+    JoinRequest:
+      type: object
+      required: [requestId, displayName, platform, model, createdAt, expiresAt]
+      properties:
+        requestId: { $ref: "#/components/schemas/Id" }
+        displayName: { $ref: "#/components/schemas/Name" }
+        platform: { type: string, enum: [android, ios] }
+        model: { type: string }
+        replacesMemberId: { type: [string, "null"], format: uuid }
+        createdAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+    Group:
+      type: object
+      required: [groupId, name, leaderId, members, location]
+      properties:
+        groupId: { $ref: "#/components/schemas/Id" }
+        name: { $ref: "#/components/schemas/Name" }
+        leaderId: { $ref: "#/components/schemas/Id" }
+        members:
+          type: array
+          maxItems: 10
+          items: { $ref: "ws-messages.schema.json#/$defs/Member" }
+        location: { $ref: "ws-messages.schema.json#/$defs/GroupLocation" }
+    SetLocation:
+      oneOf:
+        - type: object
+          title: Punkt oder Live-GPS
+          required: [mode, latitude, longitude]
+          additionalProperties: false
+          properties:
+            mode: { type: string, enum: [fixed, live] }
+            latitude: { type: number, minimum: -90, maximum: 90 }
+            longitude: { type: number, minimum: -180, maximum: 180 }
+            accuracyMeters: { type: number, exclusiveMinimum: 0, maximum: 10000 }
+        - type: object
+          title: Pausieren
+          required: [mode]
+          additionalProperties: false
+          properties:
+            mode: { type: string, const: paused }
+    VpnConfig:
+      type: object
+      required: [addressV4, addressV6, dns, serverPublicKey, endpoints, allowedIps, mtu, persistentKeepaliveSeconds]
+      properties:
+        addressV4: { type: string, examples: ["10.77.0.12/32"] }
+        addressV6:
+          type: string
+          description: Private IPv6 im Tunnel. Das Gateway weist IPv6 ins Internet ab, damit nichts am Tunnel vorbeiläuft.
+          examples: ["fd77:6c6f:6361::12/128"]
+        dns: { type: array, minItems: 1, items: { type: string }, examples: [["10.77.0.1"]] }
+        serverPublicKey: { $ref: "#/components/schemas/WireguardPublicKey" }
+        endpoints:
+          type: array
+          minItems: 1
+          description: Die App probiert sie der Reihe nach. `lan` ist für Geräte im WLAN des Servers.
+          items:
+            type: object
+            required: [kind, host, port]
+            properties:
+              kind: { type: string, enum: [public, lan] }
+              host: { type: string }
+              port: { type: integer, minimum: 1, maximum: 65535 }
+        allowedIps: { type: array, items: { type: string }, examples: [["0.0.0.0/0", "::/0"]] }
+        mtu: { type: integer, minimum: 1280, maximum: 1420 }
+        persistentKeepaliveSeconds: { type: integer, examples: [25] }
+    Problem:
+      type: object
+      required: [type, title, status, code]
+      properties:
+        type: { type: string }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        code:
+          type: string
+          description: Fest und übersetzbar. Unbekannte Codes behandelt der Client nach `status`.
+          examples:
+            - invalid_request
+            - token_invalid
+            - access_revoked
+            - not_leader
+            - leader_must_transfer
+            - cannot_remove_self
+            - group_full
+            - code_invalid
+            - request_expired
+            - request_rejected
+            - already_decided
+            - key_already_used
+            - gateway_unavailable
+            - rate_limited
+        traceId: { type: string }

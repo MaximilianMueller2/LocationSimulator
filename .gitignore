@@ -1,0 +1,44 @@
+# Geheimnisse gehören nie ins Repo
+.env
+.env.*
+!.env.example
+secrets/
+*.key
+*.pem
+*.p12
+*.p8
+*.jks
+*.keystore
+*.mobileprovision
+keystore.properties
+wg*.conf
+*.dump
+*.sql.gz
+
+# .NET
+bin/
+obj/
+TestResults/
+
+# Android
+.gradle/
+build/
+local.properties
+*.apk
+*.aab
+
+# iOS
+DerivedData/
+xcuserdata/
+*.ipa
+Developer.xcconfig
+
+# Python
+__pycache__/
+.venv/
+*.egg-info/
+dist/
+
+.DS_Store
+.idea/
+.vscode/
